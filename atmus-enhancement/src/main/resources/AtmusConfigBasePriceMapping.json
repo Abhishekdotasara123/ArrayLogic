@@ -1,0 +1,19 @@
+{
+  "code": "bp_code",
+  "base_file": "base_file",
+  "region": "region",
+  "channel": "channel",
+  "part_number":"id",
+  "future_price": "future_price",
+  "future_effective_date": "future_effective_date",
+  "publish_flag": "publish_flag",
+  "dn_pricing_action": "dn_pricing_action",
+  "part_owner": "part_owner",
+  "pricing_admin_owner": "pricing_admin_owner",
+  "trade_discount_code":"trade_discount_code",
+  "effective_pvc_code": "effective_pvc_code",
+  "currency": "currency",
+  "updated_by": "updated_by",
+  "updated_date": "updated_date",
+  "is_valid": "is_valid"
+}

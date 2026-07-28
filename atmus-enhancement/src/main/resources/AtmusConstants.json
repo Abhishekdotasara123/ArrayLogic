@@ -1,0 +1,16 @@
+{
+  "region": "US",
+  "region_code": "02",
+  "core_xref_report_url": "https://selfservicebi.cummins.com/sites/parts-analytics/pricing-app/_layouts/15/ReportServer/RSViewerPage.aspx?rv:RelativeReportUrl=/sites/parts-analytics/pricing-app/Templates%20%20Reports/Pricing-SSRS/PRODUCTION/Core%20xRef.rdl&rp:RegionCode=",
+  "pricing_action_history_url" :"https://selfservicebi.cummins.com/sites/parts-analytics/pricing-app/_layouts/15/ReportServer/RSViewerPage.aspx?rv:RelativeReportUrl=/sites/parts-analytics/pricing-app/Templates%20%20Reports/Pricing-SSRS/PRODUCTION/Pricing%20Action%20History.rdl&rp:RegionCode=",
+  "resulting_cost_history_url" :"/spriced-reports/report/d6a9dcf1-24b4-4a78-a153-a256e578fecb",
+  "pricing_admin_owner": "FILTRATION",
+  "channel": "015100",
+  "effective_pvc_code" :"FIL",
+  "currency":"USD",
+  "part_number_prefix": "DR2",
+  "saleable": ["Y","F"],
+  "forecast_multiplier": "1",
+  "updated_by": "atmus_system",
+  "fin_responsibility_code": "671"
+}
