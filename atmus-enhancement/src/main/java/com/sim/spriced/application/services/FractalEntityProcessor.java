@@ -146,91 +146,79 @@ public class FractalEntityProcessor {
     // ULTRA-FAST DE-GROUPING FILTER
     // ==========================================
     public List<Map<String, Object>> filterAndPopKeys(org.jooq.Record row, String searchCol, String searchVal, List<String> fractalCols) {
+        Map<String, Object> rawBase = row.intoMap();
         if (fractalCols == null || fractalCols.isEmpty()) return Collections.emptyList();
 
-        // 1. FAST-FAIL (Safely fetch the target column without mapping the entire row)
-        org.jooq.Field<?> searchField = row.field(searchCol);
-        if (searchField == null) return Collections.emptyList();
-
-        Object rawValObj = row.get(searchField);
+        Object rawValObj = rawBase.get(searchCol);
         if (rawValObj == null) return Collections.emptyList();
 
         String arrayStr = rawValObj.toString();
-
-        // CPU-level fast check. If false, exit instantly! (Saves massive time)
         if (!arrayStr.contains(searchVal)) return Collections.emptyList();
 
-        // 2. ZERO-ALLOCATION SCANNING (No .split(",") used!)
-        List<String> matchedPaths = new ArrayList<>();
+        // ---------- 1. Prepare a reusable base template via HashMap.clone() ----------
+        HashMap<String, Object> baseTemplate = (rawBase instanceof HashMap)
+                ? (HashMap<String, Object>) rawBase
+                : new HashMap<>(rawBase);
+        // ensure it's exactly a HashMap so clone() works
+        if (!(baseTemplate instanceof HashMap)) {
+            baseTemplate = new HashMap<>(baseTemplate);
+        }
+
+        // ---------- 2. Pre-parse the leaf column (if needed) into a lookup map ----------
+        String leafCol = fractalCols.get(fractalCols.size() - 1);
+        boolean isAlreadyLeaf = searchCol.equals(leafCol);
+        Map<String, List<String>> leafTokenMap = null;
+        String leafStr = null;
+        if (!isAlreadyLeaf) {
+            Object leafRaw = rawBase.get(leafCol);
+            leafStr = (leafRaw != null) ? leafRaw.toString() : "";
+            leafTokenMap = parseLeafTokens(leafStr);
+        }
+
+        // ---------- 3. Scan the search column with zero‑allocation index tracking ----------
         String searchSuffix = ":" + searchVal;
+        int suffixLen = searchSuffix.length();
+        char[] arrChars = arrayStr.toCharArray();          // single char[] for fast access
+        int arrLen = arrChars.length;
+
+        // Result list – we don’t know the size upfront, but start with a reasonable capacity
+        List<Map<String, Object>> resultList = new ArrayList<>();
 
         int idx = 0;
         while ((idx = arrayStr.indexOf(searchSuffix, idx)) != -1) {
-            // Found the value! Scan backwards to find the start of this specific key:value pair
+            // Scan backwards to find the token start (skip delimiter)
             int start = idx;
-            while (start > 0 && arrayStr.charAt(start) != '"' && arrayStr.charAt(start) != '{' && arrayStr.charAt(start) != ',') {
+            while (start > 0 && arrChars[start] != '"' && arrChars[start] != '{' && arrChars[start] != ',') {
                 start--;
             }
+            // Extract the matched path string once
+            String matchedPath = new String(arrChars, start + 1, idx + suffixLen - start - 1);
+            idx += suffixLen;   // advance for next search
 
-            // Extract ONLY the matching key:value pair
-            matchedPaths.add(arrayStr.substring(start + 1, idx + searchSuffix.length()));
-            idx += searchSuffix.length();
-        }
-
-        // Fallback for root-level exact matches (e.g., if searching "DSN1" in item_dsn without a colon)
-        if (matchedPaths.isEmpty()) {
-            if (arrayStr.contains("\"" + searchVal + "\"") || arrayStr.contains("{" + searchVal + ",") || arrayStr.contains("," + searchVal + "}")) {
-                matchedPaths.add(searchVal);
-            }
-        }
-
-        if (matchedPaths.isEmpty()) return Collections.emptyList();
-
-        // 3. MAP ALLOCATION (Deferred! We only pay this reflection cost if we have a guaranteed match)
-        Map<String, Object> baseMap = row.intoMap();
-
-        // 4. LEAF RESOLUTION VIA SCANNING
-        String leafCol = fractalCols.get(fractalCols.size() - 1);
-        boolean isAlreadyLeaf = searchCol.equals(leafCol);
-
-        // Safely pulled from baseMap so jOOQ doesn't crash if the query omitted the leaf column
-        Object leafRawObj = baseMap.get(leafCol);
-        String leafArrayStr = leafRawObj != null ? leafRawObj.toString() : "";
-
-        List<Map<String, Object>> resultList = new ArrayList<>(matchedPaths.size());
-
-        // 5. DE-GROUPING
-        for (String matchedPath : matchedPaths) {
+            // ---------- 4. Immediately resolve to leaf rows ----------
             if (isAlreadyLeaf) {
-                resultList.add(buildFlatRow(baseMap, matchedPath, fractalCols));
-                continue;
-            }
-
-            // Create the prefix to search for in the leaf column (e.g., "DSN1_R1_PL_US:")
-            String childPrefix = matchedPath.replace(':', '_') + ":";
-            boolean leafFound = false;
-            int leafIdx = 0;
-
-            // Scan the leaf string directly for the prefix
-            while ((leafIdx = leafArrayStr.indexOf(childPrefix, leafIdx)) != -1) {
-                leafFound = true;
-
-                // Found the leaf prefix! Scan forwards to find the end of this token
-                int end = leafIdx;
-                while (end < leafArrayStr.length() && leafArrayStr.charAt(end) != '"' && leafArrayStr.charAt(end) != '}' && leafArrayStr.charAt(end) != ',') {
-                    end++;
+                resultList.add(buildFlatRow(baseTemplate, matchedPath, fractalCols));
+            } else {
+                // Build lookup key for the leaf map: replace ':' with '_'
+                String leafKey = matchedPath.replace(':', '_');
+                List<String> leafTokens = leafTokenMap.get(leafKey);
+                if (leafTokens != null && !leafTokens.isEmpty()) {
+                    for (String fullLeaf : leafTokens) {
+                        resultList.add(buildFlatRow(baseTemplate, fullLeaf, fractalCols));
+                    }
+                } else {
+                    // Fallback: branch terminates early (leaf not found)
+                    resultList.add(buildFlatRow(baseTemplate, matchedPath, fractalCols));
                 }
-
-                // Extract ONLY the matching leaf path
-                String fullLeafPath = leafArrayStr.substring(leafIdx, end);
-                resultList.add(buildFlatRow(baseMap, fullLeafPath, fractalCols));
-
-                leafIdx = end;
             }
+        }
 
-            // Fallback if branch terminates early
-            if (!leafFound) {
-                resultList.add(buildFlatRow(baseMap, matchedPath, fractalCols));
+        // ---------- 5. Fallback for exact matches without colon ----------
+        if (resultList.isEmpty()) {
+            if (arrayStr.contains("\"" + searchVal + "\"")
+                    || arrayStr.contains("{" + searchVal + ",")
+                    || arrayStr.contains("," + searchVal + "}")) {
+                resultList.add(buildFlatRow(baseTemplate, searchVal, fractalCols));
             }
         }
 
@@ -238,37 +226,81 @@ public class FractalEntityProcessor {
     }
 
     // ==========================================
-    // HIGH-SPEED HELPER METHODS
+// FAST LEAF TOKEN PARSER (builds a prefix -> full‑token map)
+// ==========================================
+    private Map<String, List<String>> parseLeafTokens(String leafStr) {
+        Map<String, List<String>> map = new HashMap<>();
+        if (leafStr.isEmpty()) return map;
+
+        char[] chars = leafStr.toCharArray();
+        int len = chars.length;
+        int i = 0;
+        // skip leading '{' if present
+        if (i < len && chars[i] == '{') i++;
+
+        while (i < len) {
+            // skip whitespace and delimiters
+            while (i < len && (chars[i] == ' ' || chars[i] == ',')) i++;
+            if (i >= len || chars[i] == '}') break;
+
+            // token start
+            boolean quoted = (chars[i] == '"');
+            int tokenStart = quoted ? i + 1 : i;
+            int tokenEnd = tokenStart;
+
+            // find end of token
+            if (quoted) {
+                while (tokenEnd < len && chars[tokenEnd] != '"') tokenEnd++;
+                i = tokenEnd + 1;   // skip closing quote
+            } else {
+                while (tokenEnd < len && chars[tokenEnd] != ',' && chars[tokenEnd] != '}') tokenEnd++;
+                i = tokenEnd;
+            }
+
+            // create the full token string (e.g., "DSN1_R1_PL_US_val:leafVal")
+            String fullToken = new String(chars, tokenStart, tokenEnd - tokenStart);
+
+            // locate the last colon to split into prefix and value
+            int colon = fullToken.lastIndexOf(':');
+            if (colon > 0) {
+                String prefix = fullToken.substring(0, colon);
+                map.computeIfAbsent(prefix, k -> new ArrayList<>()).add(fullToken);
+            }
+        }
+        return map;
+    }
+
     // ==========================================
+// BUILD FLAT ROW (optimised with base‑template cloning)
+// ==========================================
+    private Map<String, Object> buildFlatRow(HashMap<String, Object> baseTemplate, String path, List<String> cols) {
+        // Clone the base template – shallow copy of internal table, much faster than putAll()
+        @SuppressWarnings("unchecked")
+        HashMap<String, Object> flatRow = (HashMap<String, Object>) baseTemplate.clone();
 
-    private Map<String, Object> buildFlatRow(Map<String, Object> baseMap, String path, List<String> cols) {
         String[] poppedKeys = fastPopKeys(path);
-
-        Map<String, Object> flatRow = new HashMap<>(baseMap.size() + cols.size() + 2, 1.0f);
-        flatRow.putAll(baseMap);
-
         for (int i = 0; i < cols.size() && i < poppedKeys.length; i++) {
             if (poppedKeys[i] != null) {
                 flatRow.put(cols.get(i), poppedKeys[i]);
             }
         }
-
         flatRow.put("fractal_identifiers", Arrays.asList(poppedKeys));
         flatRow.put("matched_fractal_path", path);
         return flatRow;
     }
 
+    // ==========================================
+// FAST POP KEYS (unchanged, already quite lean)
+// ==========================================
     private String[] fastPopKeys(String path) {
         int count = 1;
         for (int i = 0; i < path.length(); i++) {
             char c = path.charAt(i);
             if (c == '_' || c == ':') count++;
         }
-
         String[] result = new String[count];
         int colIdx = count - 1;
         int lastDelim = path.length();
-
         for (int i = path.length() - 1; i >= 0 && colIdx > 0; i--) {
             char c = path.charAt(i);
             if (c == ':' || c == '_') {
@@ -276,59 +308,11 @@ public class FractalEntityProcessor {
                 lastDelim = i;
             }
         }
-
         if (colIdx >= 0) {
             result[colIdx] = path.substring(0, lastDelim);
         }
-
         return result;
     }
-    // ==========================================
-    // HIGH-SPEED HELPER METHODS
-    // ==========================================
-
-//    private Map<String, Object> buildFlatRow(Map<String, Object> baseMap, String path, List<String> cols) {
-//        String[] poppedKeys = fastPopKeys(path);
-//
-//        Map<String, Object> flatRow = new HashMap<>(baseMap.size() + cols.size() + 2, 1.0f);
-//        flatRow.putAll(baseMap);
-//
-//        for (int i = 0; i < cols.size() && i < poppedKeys.length; i++) {
-//            if (poppedKeys[i] != null) {
-//                flatRow.put(cols.get(i), poppedKeys[i]);
-//            }
-//        }
-//
-//        flatRow.put("fractal_identifiers", Arrays.asList(poppedKeys));
-//        flatRow.put("matched_fractal_path", path);
-//        return flatRow;
-//    }
-//
-//    private String[] fastPopKeys(String path) {
-//        int count = 1;
-//        for (int i = 0; i < path.length(); i++) {
-//            char c = path.charAt(i);
-//            if (c == '_' || c == ':') count++;
-//        }
-//
-//        String[] result = new String[count];
-//        int colIdx = count - 1;
-//        int lastDelim = path.length();
-//
-//        for (int i = path.length() - 1; i >= 0 && colIdx > 0; i--) {
-//            char c = path.charAt(i);
-//            if (c == ':' || c == '_') {
-//                result[colIdx--] = path.substring(i + 1, lastDelim);
-//                lastDelim = i;
-//            }
-//        }
-//
-//        if (colIdx >= 0) {
-//            result[colIdx] = path.substring(0, lastDelim);
-//        }
-//
-//        return result;
-//    }
     // ==========================================
     // HIGH-SPEED HELPER METHODS (No depth parameter)
     // ==========================================
