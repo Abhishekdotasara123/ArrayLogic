@@ -1,0 +1,25 @@
+{
+  "part_pricing_details": {
+    "entity": "part_pricing_details",
+    "primary_key": "part_no",
+    "key_columns": [
+      "item_dsn",
+      "region_code",
+      "channel_code"
+    ],
+    "mapping_columns": [
+      "current_price",
+      "future_price",
+      "current_pvc",
+      "future_pvc",
+      "pricing_action",
+      "price_list",
+      "new_effective_date"
+    ],
+    "history_columns": [
+      "current_price"
+    ],
+    "history_date_column": "price_change_date",
+    "id_column": "uuid"
+  }
+}
