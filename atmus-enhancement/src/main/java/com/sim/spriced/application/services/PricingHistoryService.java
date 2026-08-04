@@ -1,10 +1,11 @@
 package com.sim.spriced.application.services;
 
+import com.google.common.collect.ArrayListMultimap;
 import com.sim.spriced.platform.BusinessInterface.ApplicationInterface;
 import com.sim.spriced.platform.BusinessInterface.PlatformContext;
 import com.sim.spriced.platform.BusinessInterface.TransactionData;
-import com.sim.spriced.platform.commons_management_layer.Models.ReadFilter;
 import com.sim.spriced.platform.commons_management_layer.Enums.ValidationStatus;
+import com.sim.spriced.platform.commons_management_layer.Models.ReadFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -20,6 +21,7 @@ import java.util.Objects;
 public class PricingHistoryService implements ApplicationInterface {
 
     private static final Logger log = LoggerFactory.getLogger(PricingHistoryService.class);
+    private static final String LATEST_HISTORY_FILTER = "dynamic_filter";
     private final CompactHistoryProcessor processor;
     private final HistoryPolicyProvider policyProvider;
 
@@ -30,8 +32,8 @@ public class PricingHistoryService implements ApplicationInterface {
     }
 
     /**
-     * Fetches all versions for the request's business key, selects the latest version,
-     * prepares the compact history row, and returns an insert operation to the platform.
+     * Fetches the latest version for the request's business key using the entity read's
+     * price-change-date descending order and limit of one, then prepares its mutation.
      */
     @Override
     public TransactionData execute(PlatformContext context, TransactionData data) {
@@ -57,14 +59,13 @@ public class PricingHistoryService implements ApplicationInterface {
 
         log.info("Starting pricing history request. entity={}, primaryKey={}, value={}",
                 config.entity(), config.primaryKey(), primaryKeyValue);
-        ReadFilter primaryKeyFilter = ReadFilter.builder().attributeName(config.primaryKey()).operator("=").logicalOperator("").beginScope("").endScope("").attributeValue(primaryKeyValue).build();
-        log.debug("Fetching history versions with dynamic ReadFilter. entity={}, primaryKey={}", config.entity(), config.primaryKey());
-
-        List<Map<String, Object>> versions = context.fetchDataFromDB(config.entity(), List.of(primaryKeyFilter), List.of("*"));
+          List< ReadFilter > readFilterList = List.of(ReadFilter.builder().attributeName("part_no").operator("=").attributeValue(data.getRequestData().get("part_no")).build(),ReadFilter.builder().attributeName("limit").operator("=").attributeValue(1).build(), ReadFilter.builder().attributeName("order by").attributeValue("price_change_date desc").build());
+          List<Map<String, Object>> versions = context.fetchDataFromDB(config.entity(), readFilterList, List.of("*"));
         int versionCount = versions == null ? 0 : versions.size();
         log.debug("Fetched history versions. entity={}, primaryKeyValue={}, versionCount={}", config.entity(), primaryKeyValue, versionCount);
 
-        Map<String, Object> current = versions == null || versions.isEmpty() ? new LinkedHashMap<>() : processor.latestVersion(versions, config.historyDateColumn());
+        Map<String, Object> current = versions == null || versions.isEmpty()
+                ? new LinkedHashMap<>() : versions.get(0);
         log.debug("Resolved source row for insert. entity={}, existingRow={}, sourceColumns={}", config.entity(), !current.isEmpty(), current.keySet());
 
         CompactHistoryProcessor.Mutation mutation = processor.prepareMutation(current, request, config, OffsetDateTime.now().toString());
